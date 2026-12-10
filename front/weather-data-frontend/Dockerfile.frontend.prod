@@ -1,0 +1,43 @@
+# Build from repository root:
+# docker compose build
+
+FROM docker.arvancloud.ir/node:22-bookworm-slim AS build
+
+WORKDIR /app
+
+# Install dependencies inside the container
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci 
+# RUN npm ci
+
+# Copy frontend source files
+COPY frontend/ ./
+
+# Ensure TypeScript compiler is executable
+RUN chmod +x node_modules/.bin/tsc \
+    && chmod +x node_modules/typescript/bin/tsc
+
+ARG VITE_API_BASE=
+ENV VITE_API_BASE=${VITE_API_BASE}
+
+# Build frontend
+RUN npm run build
+
+# Runtime image
+FROM docker.arvancloud.ir/nginx:1.27-alpine AS runtime
+
+COPY nginx.frontend.conf.template /etc/nginx/weather-frontend.conf.template
+COPY deploy/docker-frontend-entrypoint.sh /docker-entrypoint.d/35-render-frontend-nginx.sh
+
+RUN chmod +x /docker-entrypoint.d/35-render-frontend-nginx.sh
+
+COPY --from=build /app/dist /usr/share/nginx/html
+
+ENV API_UPSTREAM=192.168.128.17:8002 \
+    API_PROXY_HOST=192.168.128.17:8002 \
+    FRONTEND_SERVER_NAME=_
+
+EXPOSE 80
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD test -s /usr/share/nginx/html/index.html

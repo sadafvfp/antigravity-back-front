@@ -1,0 +1,29 @@
+# Production frontend on the host (default 192.168.1.11:8080).
+#
+#   cp .env.prod.example .env.prod   # adjust if needed
+#   docker compose --env-file .env.prod up -d --build
+#
+# Backend Django must listen on 0.0.0.0:8002 on the same host (see .env.prod.example).
+# Future public URLs: deploy/nginx.host.example.conf on the OS nginx.
+
+name: weather-front
+
+services:
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend.prod
+      args:
+        VITE_API_BASE: ""
+    environment:
+      API_UPSTREAM: "192.168.1.11:8002"
+      API_PROXY_HOST: "192.168.1.11:8002"
+      FRONTEND_SERVER_NAME: "_"
+        # API_UPSTREAM: ${API_UPSTREAM:?API_UPSTREAM is required}
+        # API_PROXY_HOST: ${API_PROXY_HOST:?API_PROXY_HOST is required}
+        # FRONTEND_SERVER_NAME: ${FRONTEND_SERVER_NAME:?FRONTEND_SERVER_NAME is required}
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+      # - "${FRONTEND_PUBLISH_PORT:?FRONTEND_PUBLISH_PORT is required}:80"
