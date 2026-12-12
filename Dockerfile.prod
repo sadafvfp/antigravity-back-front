@@ -1,0 +1,78 @@
+# Build from repository root:
+#   docker build -f docker/Dockerfile.prod -t weather-platform .
+#
+# Run (first deploy / fresh DB):
+#   docker run --env-file .env.prod -e RUN_POST_DEPLOY_INIT=1 -p 8000:8000 weather-platform
+#
+# Override service settings module (ingestion | api | panel):
+#   docker build -f docker/Dockerfile.prod --build-arg DJANGO_SETTINGS_MODULE=backend.settings.api -t weather-api .
+
+ARG PYTHON_VERSION=3.12
+
+FROM docker.arvancloud.ir/python:${PYTHON_VERSION}-slim-bookworm AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# production.txt pulls runtime deps via `-r base.txt`
+COPY requirements/base.txt requirements/production.txt ./requirements/
+RUN python -m pip wheel --wheel-dir /wheels -r requirements/production.txt
+
+FROM docker.arvancloud.ir/python:${PYTHON_VERSION}-slim-bookworm AS runtime
+
+ARG DJANGO_SETTINGS_MODULE=backend.settings.ingestion
+ARG COLLECT_STATIC=1
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE} \
+    PYTHONPATH=/app \
+    TZ=Asia/Tehran
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    curl \
+    libpq5 \
+    tini \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system django \
+    && useradd --system --gid django --create-home --home-dir /app django
+
+COPY --from=builder /wheels /wheels
+COPY requirements/base.txt requirements/production.txt ./requirements/
+RUN pip install --no-index --find-links=/wheels -r requirements/production.txt \
+    && rm -rf /wheels
+
+COPY --chown=django:django manage.py ./
+COPY --chown=django:django backend ./backend
+COPY --chown=django:django scripts ./scripts
+COPY --chown=django:django docker/gunicorn.conf.py docker/docker-entrypoint.sh ./docker/
+
+RUN chmod +x /app/scripts/post_image_init.sh /app/docker/docker-entrypoint.sh \
+    && mkdir -p /app/public/static /app/public/media /app/backend/logs /app/.gunicorn /var/lib/celery /data/csv_exports \
+    && chown -R django:django /app/public /app/backend/logs /app/.gunicorn /var/lib/celery /data/csv_exports
+
+USER django
+
+RUN if [ "${COLLECT_STATIC}" = "1" ]; then \
+    BACKEND_SECRET_KEY=collectstatic-build-only \
+    BACKEND_DEBUG=False \
+    python manage.py collectstatic --noinput; \
+    fi
+
+EXPOSE 8000
+
+CMD ["gunicorn", "backend.wsgi:application", "-c", "docker/gunicorn.conf.py"]

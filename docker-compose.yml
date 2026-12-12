@@ -1,0 +1,131 @@
+# Production stack — uses pre-built images (no `build:` here).
+#
+# Build images first:
+#   docker build -f docker/Dockerfile.prod -t weather-platform:latest .
+#   docker build -f docker/Dockerfile.frontend.prod -t weather-frontend:latest .
+#
+# First deploy (DB migrations + fixtures):
+#   docker compose --env-file .env.prod run --rm init
+#
+# Start (`.env.prod` supplies both compose interpolation and container env):
+#   docker compose --env-file .env.prod up -d
+
+name: weather-back
+
+x-backend-common: &backend-common
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.prod
+  env_file:
+    - .env.prod
+  init: true
+  restart: unless-stopped
+  volumes:
+    - static-data:/app/public/static
+    - media-data:/app/public/media
+    - ${CSV_EXPORTS_HOST_DIR:-${HOME}/weather_csv_exports}:/data/csv_exports
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+
+services:
+  db:
+    image: docker.arvancloud.ir/timescale/timescaledb:2.28.0-pg15
+    restart: unless-stopped
+
+    env_file:
+      - .env.prod
+    environment:
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "sadafsahel"
+      POSTGRES_DB: "weather"
+      TZ: Asia/Tehran
+      PGTZ: Asia/Tehran
+    volumes:
+      - ./data/timescaledb:/var/lib/postgresql/data
+    ports:
+      - "15433:5432"
+    command: [ "postgres", "-c", "timezone=Asia/Tehran" ]
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d weather" ]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+
+  redis:
+    image: docker.arvancloud.ir/redis:7-alpine
+    restart: unless-stopped
+    command: [ "redis-server", "--save", "60", "1", "--loglevel", "warning" ]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  rabbitmq:
+    image: docker.arvancloud.ir/rabbitmq:3-management-alpine
+    restart: unless-stopped
+    volumes:
+      - ./data/rabbitmq:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  init:
+    <<: *backend-common
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: [ "/app/scripts/post_image_init.sh" ]
+
+  ingestion:
+    <<: *backend-common
+    environment:
+      DJANGO_SETTINGS_MODULE: backend.settings.ingestion
+      BACKEND_CSV_EXPORT_ROOT: /data/csv_exports
+    ports:
+      - "${INGESTION_PORT:-18005}:8000"
+
+  api:
+    <<: *backend-common
+    environment:
+      DJANGO_SETTINGS_MODULE: backend.settings.api
+      BACKEND_CSV_EXPORT_ROOT: /data/csv_exports
+    ports:
+      - "${API_PORT:-8002}:8000"
+
+  worker:
+    <<: *backend-common
+    environment:
+      DJANGO_SETTINGS_MODULE: backend.settings.worker
+      BACKEND_CSV_EXPORT_ROOT: /data/csv_exports
+    command: [ "celery", "-A", "backend", "worker", "--pool=gevent", "--concurrency=100", "--loglevel=info" ]
+  
+  beat:
+    <<: *backend-common
+    environment:
+      DJANGO_SETTINGS_MODULE: backend.settings.worker
+      TZ: Asia/Tehran
+      BACKEND_CSV_EXPORT_ROOT: /data/csv_exports
+      
+   
+    command: [ "celery", "-A", "backend", "beat", "--loglevel=info" ]
+
+
+volumes:
+  static-data:
+  media-data:
+

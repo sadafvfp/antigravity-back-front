@@ -1,0 +1,12 @@
+cd /root/weather-app/weather-data-platform
+
+WORKER_CID=$(docker compose --env-file .env.prod ps -q worker)
+CSV_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/csv_exports"}}{{.Source}}{{end}}{{end}}' "$WORKER_CID")
+DJANGO_UID=$(docker exec "$WORKER_CID" id -u)
+DJANGO_GID=$(docker exec "$WORKER_CID" id -g)
+
+echo "CSV_DIR=$CSV_DIR  UID=$DJANGO_UID  GID=$DJANGO_GID"
+
+chown -R "${DJANGO_UID}:${DJANGO_GID}" "$CSV_DIR"
+chmod 775 "$CSV_DIR"
+according to the remote server files and folder i mean  can enter them myself
